@@ -977,6 +977,107 @@ JsonElement *JsonObjectCreate(const size_t initialCapacity)
         JSON_CONTAINER_TYPE_OBJECT, NULL, initialCapacity);
 }
 
+// Continuation byte (10xxxxxx). A multi-byte character is one lead byte
+// followed by 1 to 3 continuation bytes. Each one carries 6 more bits of
+// the code point.
+static inline bool Utf8IsContinuation(const unsigned char b)
+{
+    return b >= 0x80 && b <= 0xbf;
+}
+
+// Lead byte of a 2-byte sequence (110xxxxx). C0 and C1 are left out,
+// since they only produce overlong forms of ASCII.
+static inline bool Utf8IsLead2(const unsigned char b)
+{
+    return b >= 0xc2 && b <= 0xdf;
+}
+
+// Lead byte of a 3-byte sequence (1110xxxx).
+static inline bool Utf8IsLead3(const unsigned char b)
+{
+    return b >= 0xe0 && b <= 0xef;
+}
+
+// Lead byte of a 4-byte sequence (11110xxx). F5 to F7 are left out,
+// since they only produce code points above U+10FFFF.
+static inline bool Utf8IsLead4(const unsigned char b)
+{
+    return b >= 0xf0 && b <= 0xf4;
+}
+
+// Overlong 3-byte form. Encodes a code point below U+0800, which fits
+// in 2 bytes.
+static inline bool Utf8IsOverlong3(const unsigned char b0, const unsigned char b1)
+{
+    return b0 == 0xe0 && b1 < 0xa0;
+}
+
+// UTF-16 surrogate (U+D800 to U+DFFF). Not a valid character in UTF-8.
+static inline bool Utf8IsSurrogate(const unsigned char b0, const unsigned char b1)
+{
+    return b0 == 0xed && b1 > 0x9f;
+}
+
+// Overlong 4-byte form. Encodes a code point below U+10000, which fits
+// in 3 bytes.
+static inline bool Utf8IsOverlong4(const unsigned char b0, const unsigned char b1)
+{
+    return b0 == 0xf0 && b1 < 0x90;
+}
+
+// Code point above U+10FFFF, the largest in Unicode.
+static inline bool Utf8IsAboveMax(const unsigned char b0, const unsigned char b1)
+{
+    return b0 == 0xf4 && b1 > 0x8f;
+}
+
+/**
+  @brief Length of the valid multi-byte UTF-8 sequence at @c str
+         (RFC 3629 section 4).
+  @return 2 to 4, or 0 if @c str does not start with one. Overlong forms,
+          UTF-16 surrogates and code points above U+10FFFF are rejected.
+ */
+static size_t Utf8SequenceLength(const char *const str)
+{
+    assert(str != NULL);
+
+    const unsigned char *const s = (const unsigned char *) str;
+    size_t length;
+
+    if (Utf8IsLead2(s[0]))
+    {
+        length = 2;
+    }
+    else if (Utf8IsLead3(s[0]))
+    {
+        length = 3;
+    }
+    else if (Utf8IsLead4(s[0]))
+    {
+        length = 4;
+    }
+    else
+    {
+        return 0;
+    }
+
+    // Byte by byte, so a NUL (never a continuation byte) stops the scan
+    for (size_t i = 1; i < length; i++)
+    {
+        if (!Utf8IsContinuation(s[i]))
+        {
+            return 0;
+        }
+    }
+
+    if (Utf8IsOverlong3(s[0], s[1]) || Utf8IsSurrogate(s[0], s[1])
+        || Utf8IsOverlong4(s[0], s[1]) || Utf8IsAboveMax(s[0], s[1]))
+    {
+        return 0;
+    }
+    return length;
+}
+
 void JsonEncodeStringWriter(
     const char *const unescaped_string, Writer *const writer)
 {
@@ -1018,7 +1119,18 @@ void JsonEncodeStringWriter(
             }
             else
             {
-                WriterWriteF(writer, "\\u%04x", (unsigned char) *c);
+                const size_t length = Utf8SequenceLength(c);
+                if (length > 0)
+                {
+                    WriterWriteLen(writer, c, length);
+                    c += length - 1;
+                }
+                else
+                {
+                    // Escape ASCII controls, DEL, and malformed UTF-8 byte
+                    // by byte; JsonDecodeString() restores each byte.
+                    WriterWriteF(writer, "\\u%04x", (unsigned char) *c);
+                }
             }
         }
     }
