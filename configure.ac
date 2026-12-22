@@ -496,7 +496,8 @@ dnl ######################################################################
 
 AC_CHECK_LIB(m, sqrt)
 AC_CHECK_LIB(rt, clock_gettime)
-AC_CHECK_LIB(pthread, clock_gettime)
+dnl Append, so -lpthread does not override the library chosen by ACX_PTHREAD
+AC_CHECK_LIB(pthread, clock_gettime, [LIBS="$LIBS -lpthread"])
 AC_CHECK_LIB(dl, dlopen)
 
 dnl ######################################################################
